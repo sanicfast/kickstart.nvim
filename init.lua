@@ -177,6 +177,69 @@ do
   -- instead raise a dialog asking if you wish to save the current file(s)
   -- See `:help 'confirm'`
   vim.o.confirm = true
+
+  -- [[ Folds ]]
+  -- Treesitter-derived folds: every function/block is foldable without zf.
+  -- foldlevelstart=99 keeps files fully open on load; zM folds everything,
+  -- zo/zO open back up. Files with no treesitter parser simply get no folds.
+  vim.o.foldmethod = 'expr'
+  vim.o.foldexpr = 'v:lua.vim.treesitter.foldexpr()'
+  vim.o.foldlevelstart = 99
+  vim.o.foldnestmax = 1 -- only top-level folds (functions, import block), not every inner block
+
+  -- Transparent fold text: an EMPTY foldtext renders the fold's first line
+  -- in place, keeping its real highlighting (treesitter, LSP tokens, search).
+  -- The fillchar makes the rest of the line blank instead of dashes.
+  -- (vim.treesitter.foldtext() used to do this by hand; it was removed in 2024
+  -- in favor of this builtin.)
+  vim.o.foldtext = ''
+  vim.opt.fillchars:append { fold = ' ' }
+
+  -- Views persist cursor/scroll position only. 'folds' is deliberately excluded:
+  -- mkview would snapshot foldmethod=manual from old sessions and clobber the
+  -- treesitter foldmethod on every open, and structure-derived folds don't
+  -- need persistence anyway.
+  vim.o.viewoptions = 'cursor,curdir'
+
+  -- Fold lines normally render in the colorscheme's Folded highlight, which repaints
+  -- the visible first line. Clearing Folded's foreground/attributes (keeping its
+  -- background stripe) lets the normal syntax colors show through on fold lines.
+  vim.api.nvim_create_autocmd('ColorScheme', {
+    desc = 'Keep syntax highlighting visible on fold lines',
+    callback = function()
+      vim.cmd [[highlight Folded gui=NONE cterm=NONE guifg=NONE ctermfg=NONE]]
+      -- Tone down the theme's fold band by blending its Folded background
+      -- toward the Normal background (1 = invisible, adjust to taste).
+      local strength = 0.8
+      local normal = vim.api.nvim_get_hl(0, { name = 'Normal' })
+      local folded = vim.api.nvim_get_hl(0, { name = 'Folded' })
+      if normal.bg and folded.bg then
+        local function blend(a, b, t) return math.floor(a + (b - a) * t + 0.5) end
+        local function channel(c, divisor) return math.floor(c / divisor) % 256 end
+        local r = blend(channel(folded.bg, 65536), channel(normal.bg, 65536), strength)
+        local g = blend(channel(folded.bg, 256), channel(normal.bg, 256), strength)
+        local b = blend(channel(folded.bg, 1), channel(normal.bg, 1), strength)
+        vim.api.nvim_set_hl(0, 'Folded', { bg = r * 65536 + g * 256 + b })
+      end
+    end,
+  })
+
+  -- Persist folds (plus cursor/scroll position) per file via :mkview/:loadview.
+  -- Views are stored under stdpath('view'), keyed by file path.
+  vim.api.nvim_create_autocmd('BufWinLeave', {
+    desc = 'Save window view (folds etc.) when a buffer leaves a window',
+    callback = function(ev)
+      if vim.bo[ev.buf].buftype ~= '' then return end -- skip quickfix, terminal, etc.
+      pcall(vim.cmd, 'silent! mkview')
+    end,
+  })
+  vim.api.nvim_create_autocmd('BufWinEnter', {
+    desc = 'Restore window view (folds etc.) when a buffer enters a window',
+    callback = function(ev)
+      if vim.bo[ev.buf].buftype ~= '' then return end
+      pcall(vim.cmd, 'silent! loadview')
+    end,
+  })
 end
 
 -- ============================================================
@@ -216,6 +279,20 @@ do
   }
 
   vim.keymap.set('n', '<leader>q', vim.diagnostic.setloclist, { desc = 'Open diagnostic [Q]uickfix list' })
+
+  -- gopls tags unused/deprecated identifiers, and Neovim paints tagged words in
+  -- grey with a strikethrough (DiagnosticUnnecessary/Deprecated), which makes the
+  -- code you're trying to fix hard to read. Clear their fg/strikethrough so tagged
+  -- words keep their syntax colors; the undercurl squiggles live in separate
+  -- DiagnosticUnderline* groups and are untouched.
+  vim.api.nvim_create_autocmd('ColorScheme', {
+    desc = 'Keep syntax colors on unused/deprecated words',
+    callback = function()
+      for _, group in ipairs { 'DiagnosticUnnecessary', 'DiagnosticDeprecated' } do
+        vim.cmd('highlight ' .. group .. ' guifg=NONE ctermfg=NONE gui=NONE cterm=NONE')
+      end
+    end,
+  })
 
   -- Exit terminal mode in the builtin terminal with a shortcut that is a bit easier
   -- for people to discover. Otherwise, you normally need to press <C-\><C-n>, which

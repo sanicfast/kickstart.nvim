@@ -133,6 +133,10 @@ do
   -- Enable break indent
   vim.o.breakindent = true
 
+  -- Rounded borders on every float window (LSP hover via K, signature help,
+  -- etc.) so popups have a visible boundary instead of blending in.
+  vim.o.winborder = 'rounded'
+
   -- Enable undo/redo changes even after closing and reopening a file
   vim.o.undofile = true
 
@@ -224,6 +228,28 @@ do
     end,
   })
 
+  -- LSP hover / signature floats: the theme's NormalFloat background is only
+  -- a step above Normal, so a popup reads as text floating in place. Lighten
+  -- the float bg further and give the border its own visible shade. Runs on
+  -- every ColorScheme event, same pattern as the Folded tweak above.
+  vim.api.nvim_create_autocmd('ColorScheme', {
+    desc = 'Make float windows (LSP hover etc.) visually distinct',
+    callback = function()
+      local function channel(c, divisor) return math.floor(c / divisor) % 256 end
+      local normal = vim.api.nvim_get_hl(0, { name = 'Normal' })
+      if not normal.bg then return end
+      local function lighten(hex, amt)
+        local function up(v) return math.floor(v + (255 - v) * amt + 0.5) end
+        return up(channel(hex, 65536)) * 65536
+          + up(channel(hex, 256)) * 256
+          + up(channel(hex, 1))
+      end
+      local float_bg = lighten(normal.bg, 0.14)
+      vim.api.nvim_set_hl(0, 'NormalFloat', { bg = float_bg })
+      vim.api.nvim_set_hl(0, 'FloatBorder', { fg = lighten(float_bg, 0.4), bg = float_bg })
+    end,
+  })
+
   -- Persist folds (plus cursor/scroll position) per file via :mkview/:loadview.
   -- Views are stored under stdpath('view'), keyed by file path.
   vim.api.nvim_create_autocmd('BufWinLeave', {
@@ -253,6 +279,13 @@ do
   -- Clear highlights on search when pressing <Esc> in normal mode
   --  See `:help hlsearch`
   vim.keymap.set('n', '<Esc>', '<cmd>nohlsearch<CR>')
+
+  -- Pin insert-mode Tab to a literal tab character (<C-v> quotes the key so
+  -- insert-mode takes it verbatim). The actual offender — blink's snippet-jump
+  -- Tab from its keymap preset — is unbound in blink's own setup below; this
+  -- mapping backstops every other source (plugin, LSP-attached, core default).
+  -- Verified on this system: nvim 0.12.7 core and autopairs bind no Tab.
+  vim.keymap.set('i', '<Tab>', '<C-v><Tab>', { desc = 'Insert literal [Tab]' })
 
   -- Diagnostic Config & Keymaps
   --  See `:help vim.diagnostic.Opts`
@@ -821,7 +854,20 @@ do
   ---@type table<string, vim.lsp.Config>
   local servers = {
     -- clangd = {},
-    gopls = {},
+    gopls = {
+      settings = {
+        -- gopls only reads options under the top-level `gopls` key, and wants
+        -- option names as FLAT DOTTED keys — nested objects like
+        -- ui = { completion = ... } are rejected outright:
+        --   "Invalid settings: setting option \"ui\": unexpected setting"
+        -- Completions then arrive as plain text instead of snippets with
+        -- ${1:...} tab stops. Nothing for Tab to "jump" to. (Runtime config
+        -- pushes are ignored by gopls; this startup channel is the only one.)
+        gopls = {
+          ['ui.completion.usePlaceholders'] = false,
+        },
+      },
+    },
     -- pyright = {},
     -- tsc = {},
     --
@@ -989,6 +1035,13 @@ do
       --
       -- See `:help blink-cmp-config-keymap` for defining your own keymap
       preset = 'default',
+
+      -- Tab is for indenting (especially in Go), never for snippet navigation.
+      -- Unbinding it removes blink's buffer-local Tab mapping entirely, so the
+      -- literal-tab mapping in the keymaps section above wins. <c-y> accept
+      -- and <c-n>/<c-p>/<c-e> are untouched.
+      ['<tab>'] = {},
+      ['<s-tab>'] = {},
 
       -- For more advanced Luasnip keymaps (e.g. selecting choice nodes, expansion) see:
       --    https://github.com/L3MON4D3/LuaSnip?tab=readme-ov-file#keymaps
